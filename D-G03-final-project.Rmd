@@ -1,0 +1,664 @@
+---
+title: "Final Project: Introduction to Data Science"
+author: "Tawsif Jawad Efty,MD Naimure Rahaman Emon,MD.Mosaddek Muttakey"
+date: "2026-05-02"
+output: html_document
+---
+
+
+
+# Libraries
+
+```{r libraries}
+# List of required packages
+packages <- c("ggplot2", "dplyr", "tidyr", "GGally", "e1071", "caret",
+              "rpart", "rpart.plot", "randomForest", "pROC")
+
+installed_packages <- rownames(installed.packages())
+for (pkg in packages) {
+  if (!(pkg %in% installed_packages)) {
+    install.packages(pkg)
+  }
+  library(pkg, character.only = TRUE)
+}
+
+# Set seed for reproducibility
+set.seed(42)
+```
+
+# A. DATA UNDERSTANDING
+
+## A1. Dataset from Google Drive
+
+```{r load-data}
+url <- "https://drive.google.com/uc?id=1EwNacXvFAQd30fF8ozQ1xKhwBniB_5Nu"
+dataset <- read.csv(url, sep = ";", stringsAsFactors = TRUE)
+```
+
+## A2. Display first few rows
+
+```{r head-data}
+head(dataset)
+```
+
+## A3. Shape (rows x columns)
+
+```{r shape}
+cat("Shape:", nrow(dataset), "rows x", ncol(dataset), "columns\n")
+```
+
+## A4. Data types — identify categorical and numerical features
+
+```{r dtypes}
+str(dataset)
+
+cat_features <- names(dataset)[sapply(dataset, is.factor)]
+num_features <- names(dataset)[sapply(dataset, is.numeric)]
+
+cat("Categorical Features:", paste(cat_features, collapse = ", "), "\n")
+cat("Numerical Features:",   paste(num_features, collapse = ", "), "\n")
+```
+
+## A5. Descriptive Statistics
+
+```{r summary-stats}
+# Built-in summary (mean, median, min, max, quartiles)
+summary(dataset)
+```
+
+```{r desc-stats}
+# Function: extended stats — count, mean, median, mode, std, min, max,
+# variance, IQR, skewness for a single numeric column
+get_desc_stats <- function(col_name, df) {
+  x          <- df[[col_name]]
+  freq_table <- table(x)
+  mode_val   <- as.numeric(names(freq_table)[which.max(freq_table)])
+  cat("\n--- Descriptive Stats:", col_name, "---\n")
+  cat("Count    :", sum(!is.na(x)), "\n")
+  cat("Mean     :", round(mean(x,              na.rm = TRUE), 3), "\n")
+  cat("Median   :", round(median(x,            na.rm = TRUE), 3), "\n")
+  cat("Mode     :", mode_val,                                      "\n")
+  cat("Std Dev  :", round(sd(x,                na.rm = TRUE), 3), "\n")
+  cat("Variance :", round(var(x,               na.rm = TRUE), 3), "\n")
+  cat("Min      :", min(x,                     na.rm = TRUE),      "\n")
+  cat("Max      :", max(x,                     na.rm = TRUE),      "\n")
+  cat("IQR      :", round(IQR(x,              na.rm = TRUE), 3), "\n")
+  cat("Skewness :", round(e1071::skewness(x,  na.rm = TRUE), 3), "\n")
+}
+
+# Apply to every numerical column
+for (col in num_features) {
+  get_desc_stats(col, dataset)
+}
+```
+
+```{r groupwise-stats}
+# Group-wise stats by target variable (y)
+dataset %>%
+  group_by(y) %>%
+  summarise(
+    count         = n(),
+    mean_age      = mean(age),
+    sd_age        = sd(age),
+    mean_duration = mean(duration),
+    sd_duration   = sd(duration),
+    mean_campaign = mean(campaign),
+    sd_campaign   = sd(campaign)
+  )
+```
+
+
+# B. DATA EXPLORATION & VISUALIZATION
+
+## B1. Univariate Analysis
+
+```{r plot-functions-uni}
+# Function: histogram for a numerical column
+plot_histogram <- function(col_name, df) {
+  ggplot(df, aes(x = .data[[col_name]])) +
+    geom_histogram(fill = "steelblue", color = "white", bins = 30) +
+    labs(title = paste("Distribution of", col_name),
+         x = col_name, y = "Count") +
+    theme_minimal()
+}
+
+# Function: univariate boxplot for a numerical column
+plot_boxplot_uni <- function(col_name, df) {
+  ggplot(df, aes(y = .data[[col_name]])) +
+    geom_boxplot(fill = "tomato") +
+    labs(title = paste("Boxplot of", col_name), y = col_name) +
+    theme_minimal()
+}
+
+# Function: bar chart for a categorical column
+plot_bar <- function(col_name, df) {
+  ggplot(df, aes(x = .data[[col_name]])) +
+    geom_bar(fill = "coral", color = "white") +
+    labs(title = paste("Frequency of", col_name),
+         x = col_name, y = "Count") +
+    theme_minimal() +
+    theme(axis.text.x = element_text(angle = 45, hjust = 1))
+}
+```
+
+```{r univariate-numeric, fig.height=4}
+# Distribution plots — numerical features
+for (col in c("age", "duration", "campaign", "euribor3m")) {
+  print(plot_histogram(col, dataset))
+  print(plot_boxplot_uni(col, dataset))
+}
+```
+
+```{r univariate-categorical, fig.height=4}
+# Frequency charts — categorical features
+for (col in c("job", "marital", "education", "y")) {
+  print(plot_bar(col, dataset))
+}
+```
+
+
+## B2. Bivariate Analysis
+
+```{r corr-heatmap, fig.height=5}
+# Correlation heatmap
+ggcorr(dataset[, num_features], label = TRUE, label_round = 2, size = 3) +
+  labs(title = "Correlation Heatmap of Numerical Features")
+```
+
+```{r plot-functions-bi}
+# Function: scatter plot for two numerical columns with optional color group
+plot_scatter <- function(x_col, y_col, df, color_col = NULL) {
+  p <- ggplot(df, aes(x = .data[[x_col]], y = .data[[y_col]]))
+  if (!is.null(color_col)) {
+    p <- p + aes(color = .data[[color_col]])
+  }
+  p + geom_point(alpha = 0.3, size = 0.8) +
+    geom_smooth(method = "lm", se = FALSE, color = "blue") +
+    labs(title = paste(x_col, "vs", y_col), x = x_col, y = y_col) +
+    theme_minimal()
+}
+
+# Function: boxplot between a categorical and a numerical column
+plot_boxplot_bi <- function(x_col, y_col, df) {
+  ggplot(df, aes(x = .data[[x_col]], y = .data[[y_col]],
+                 fill = .data[[x_col]])) +
+    geom_boxplot(outlier.color = "red", outlier.alpha = 0.4) +
+    labs(title = paste(y_col, "by", x_col), x = x_col, y = y_col) +
+    theme_minimal() +
+    theme(axis.text.x    = element_text(angle = 45, hjust = 1),
+          legend.position = "none")
+}
+```
+
+```{r scatter-plots, fig.height=4}
+# Scatter plots for numeric pairs
+print(plot_scatter("age",       "duration",    dataset, color_col = "y"))
+print(plot_scatter("euribor3m", "nr.employed", dataset))
+print(plot_scatter("campaign",  "duration",    dataset))
+```
+
+```{r bivariate-boxplots, fig.height=4}
+# Bivariate boxplots
+print(plot_boxplot_bi("job",       "duration", dataset))
+print(plot_boxplot_bi("marital",   "age",      dataset))
+print(plot_boxplot_bi("education", "age",      dataset))
+```
+
+### Key Bivariate Plot — Duration vs Target
+
+This is the single most important bivariate plot in this project. It is
+the visual evidence for the data-leakage decision in C3.
+
+```{r duration-by-y, fig.height=5}
+print(plot_boxplot_bi("y", "duration", dataset))
+```
+
+
+
+## B3. Patterns, Skewness & Outliers
+
+```{r skewness}
+# Skewness summary
+cat("Skewness per numerical feature:\n")
+for (col in num_features) {
+  cat(col, ":", round(e1071::skewness(dataset[[col]], na.rm = TRUE), 3), "\n")
+}
+```
+
+```{r outlier-counts}
+# Function: count IQR-based outliers in a column
+count_outliers <- function(x) {
+  Q1 <- quantile(x, 0.25, na.rm = TRUE)
+  Q3 <- quantile(x, 0.75, na.rm = TRUE)
+  sum(x < (Q1 - 1.5 * (Q3 - Q1)) | x > (Q3 + 1.5 * (Q3 - Q1)), na.rm = TRUE)
+}
+
+cat("Outlier counts per numerical feature:\n")
+for (col in num_features) {
+  cat(col, ":", count_outliers(dataset[[col]]), "\n")
+}
+```
+
+# C. DATA PREPROCESSING
+
+```{r init-clean}
+dataset_clean <- dataset
+```
+
+## C1. Handling Missing Values
+
+```{r check-na}
+# Check how many NA values are in each column
+cat("Missing values per column (original):\n")
+colSums(is.na(dataset_clean))
+```
+
+```{r impute-missing}
+# Function: impute a numeric column with its mean
+impute_mean <- function(x) {
+  x[is.na(x)] <- mean(x, na.rm = TRUE)
+  return(x)
+}
+
+# Function: impute a categorical column with its mode
+impute_mode <- function(x) {
+  freq_table  <- table(x)
+  mode_val    <- names(freq_table)[which.max(freq_table)]
+  x[is.na(x)] <- mode_val
+  return(x)
+}
+
+# The dataset has no real NAs; numeric columns are clean and the
+# categorical "missingness" is encoded as the literal string "unknown",
+# which we keep as an informative category rather than imputing away.
+cat("Total NA values after check:", sum(is.na(dataset_clean)), "\n")
+```
+
+## C2. Handling Outliers
+
+```{r duplicates-and-cap}
+# Check for duplicate rows
+cat("Total duplicated rows:", sum(duplicated(dataset_clean)), "\n")
+dataset_clean <- dataset_clean[!duplicated(dataset_clean), ]
+
+# Function: cap outliers using IQR (Winsorization)
+cap_outliers <- function(x) {
+  Q1    <- quantile(x, 0.25, na.rm = TRUE)
+  Q3    <- quantile(x, 0.75, na.rm = TRUE)
+  IQR_v <- Q3 - Q1
+  x     <- pmin(pmax(x, Q1 - 1.5 * IQR_v), Q3 + 1.5 * IQR_v)
+  return(x)
+}
+
+# Cap outliers in skewed columns
+cols_to_cap <- c("duration", "campaign", "age")
+for (col in cols_to_cap) {
+  dataset_clean[[col]] <- cap_outliers(dataset_clean[[col]])
+}
+
+cat("Outlier counts after capping:\n")
+for (col in cols_to_cap) {
+  cat(col, ":", count_outliers(dataset_clean[[col]]), "\n")
+}
+```
+
+## C3. Drop the Leakage Variable `duration`
+
+```{r drop-duration}
+# UCI documentation explicitly warns:
+# "this attribute highly affects the output target (e.g., if duration=0
+#  then y='no'). Yet, the duration is not known before a call is
+#  performed. Thus, this input should only be included for benchmark
+#  purposes and should be discarded if the intention is to have a
+#  realistic predictive model."
+dataset_clean$duration <- NULL
+cat("Columns after removing 'duration':", ncol(dataset_clean), "\n")
+```
+
+## C4. Feature Engineering
+
+```{r feature-engineering}
+# 1. pdays = 999 means "client was not previously contacted" — split
+#    into a binary flag plus a clean numeric column
+dataset_clean$was_contacted_before <- factor(
+  ifelse(dataset_clean$pdays == 999, "no", "yes"),
+  levels = c("no", "yes")
+)
+dataset_clean$pdays_clean <- ifelse(dataset_clean$pdays == 999, 0,
+                                    dataset_clean$pdays)
+dataset_clean$pdays <- NULL
+
+# 2. Group age into life-stage bins
+dataset_clean$age_group <- cut(
+  dataset_clean$age,
+  breaks = c(0, 30, 45, 60, Inf),
+  labels = c("young", "middle", "senior", "elderly"),
+  right  = FALSE
+)
+
+# 3. Binary "previous campaign was a success" flag
+dataset_clean$prev_success <- factor(
+  ifelse(dataset_clean$poutcome == "success", "yes", "no"),
+  levels = c("no", "yes")
+)
+
+# Verify the new columns
+str(dataset_clean[, c("was_contacted_before", "pdays_clean",
+                      "age_group", "prev_success")])
+```
+
+## C5. Data Conversion (Encoding)
+
+```{r encoding}
+# Function: label encode a categorical column
+label_encode <- function(x) {
+  return(as.integer(as.factor(x)))
+}
+
+# Label encode binary / ordinal columns
+binary_cols <- c("default", "housing", "loan", "contact", "y",
+                 "was_contacted_before", "prev_success")
+for (col in binary_cols) {
+  dataset_clean[[col]] <- label_encode(dataset_clean[[col]])
+}
+
+# One-hot encode nominal categorical columns
+ohe_cols <- c("job", "marital", "education", "month", "day_of_week",
+              "poutcome", "age_group")
+dummies  <- dummyVars(~ ., data = dataset_clean[, ohe_cols], fullRank = TRUE)
+ohe_data <- as.data.frame(predict(dummies, newdata = dataset_clean[, ohe_cols]))
+
+# Drop original categorical columns and bind encoded ones
+dataset_encoded <- cbind(
+  dataset_clean[, !(names(dataset_clean) %in% ohe_cols)],
+  ohe_data
+)
+
+# Sanitize column names so randomForest's formula interface accepts them
+# (replaces dots, hyphens and other non-syntactic characters with underscores)
+names(dataset_encoded) <- make.names(names(dataset_encoded))
+names(dataset_encoded) <- gsub("\\.", "_", names(dataset_encoded))
+
+cat("Dimensions after encoding:", nrow(dataset_encoded), "x",
+    ncol(dataset_encoded), "\n")
+```
+
+## C6. Data Transformation
+
+```{r transform}
+# Apply log1p transformation to right-skewed columns (skewness > 1)
+skewed_cols <- c("campaign", "previous", "pdays_clean")
+for (col in skewed_cols) {
+  dataset_encoded[[col]] <- log1p(dataset_encoded[[col]])
+}
+
+# Z-score normalize all numerical features
+# (column names use underscores after the C5 sanitization step)
+num_cols_final <- c("age", "campaign", "pdays_clean", "previous",
+                    "emp_var_rate", "cons_price_idx", "cons_conf_idx",
+                    "euribor3m", "nr_employed")
+
+dataset_encoded <- dataset_encoded %>%
+  mutate(across(all_of(num_cols_final), ~ scale(.)[, 1]))
+
+cat("Sample of transformed & normalized data:\n")
+head(dataset_encoded[, num_cols_final])
+```
+
+## C7. Feature Selection
+
+```{r feature-selection}
+# Convert target to numeric for correlation calculation,
+# then we will set it back to a factor for modeling
+y_factor <- factor(ifelse(dataset_encoded$y == 2, "yes", "no"),
+                   levels = c("no", "yes"))
+
+# Remove features with correlation > 0.85
+cor_matrix <- cor(dataset_encoded, use = "complete.obs")
+high_corr  <- findCorrelation(cor_matrix, cutoff = 0.85, verbose = FALSE)
+
+if (length(high_corr) > 0) {
+  cat("Features removed (high correlation):",
+      paste(names(dataset_encoded)[high_corr], collapse = ", "), "\n")
+  dataset_final <- dataset_encoded[, -high_corr]
+} else {
+  cat("No highly correlated features found.\n")
+  dataset_final <- dataset_encoded
+}
+
+# Remove near-zero variance features
+nzv_idx <- nearZeroVar(dataset_final)
+if (length(nzv_idx) > 0) {
+  cat("Features removed (near-zero variance):",
+      paste(names(dataset_final)[nzv_idx], collapse = ", "), "\n")
+  dataset_final <- dataset_final[, -nzv_idx]
+} else {
+  cat("No near-zero variance features found.\n")
+}
+
+# Restore target as a factor for classification
+dataset_final$y <- y_factor
+
+cat("Final dataset dimensions:", nrow(dataset_final), "x",
+    ncol(dataset_final), "\n")
+head(dataset_final)
+```
+
+
+
+# D. MODELING
+
+1.  **Logistic Regression** — interpretable linear baseline. 
+2.  **Decision Tree** (`rpart`) — interpretable non-linear model.
+3.  **Random Forest** — strong ensemble for tabular data.
+
+## D1. Train–Test Split
+
+```{r train-test-split}
+set.seed(42)
+trainIndex <- createDataPartition(dataset_final$y, p = 0.8, list = FALSE)
+
+train_data <- dataset_final[trainIndex, ]
+test_data  <- dataset_final[-trainIndex, ]
+
+cat("Training set:", nrow(train_data), "rows\n")
+cat("Test set    :", nrow(test_data),  "rows\n")
+
+cat("\nTrain class balance (%):\n")
+print(round(prop.table(table(train_data$y)) * 100, 2))
+
+cat("\nTest class balance (%):\n")
+print(round(prop.table(table(test_data$y))  * 100, 2))
+```
+
+## D2. Model 1 — Logistic Regression
+
+```{r logistic-regression}
+log_model <- glm(y ~ ., data = train_data, family = binomial(link = "logit"))
+
+# Top 15 most significant predictors
+log_summary <- summary(log_model)
+log_coef    <- as.data.frame(log_summary$coefficients)
+log_coef    <- log_coef[order(log_coef[, "Pr(>|z|)"]), ]
+head(log_coef, 15)
+```
+
+```{r logistic-predict}
+log_probs <- predict(log_model, newdata = test_data, type = "response")
+log_pred  <- factor(ifelse(log_probs > 0.5, "yes", "no"),
+                    levels = c("no", "yes"))
+```
+
+
+
+## D3. Model 2 — Decision Tree
+
+```{r decision-tree, fig.height=6}
+dt_model <- rpart(y ~ ., data = train_data, method = "class",
+                  control = rpart.control(cp = 0.005, maxdepth = 6))
+rpart.plot(dt_model, type = 4, extra = 104, fallen.leaves = TRUE,
+           main = "Decision Tree for Term Deposit Subscription")
+```
+
+```{r dt-importance}
+dt_model$variable.importance
+```
+
+```{r dt-predict}
+dt_pred <- predict(dt_model, newdata = test_data, type = "class")
+```
+
+**Interpretation:** The tree splits first on the macroeconomic context
+(`nr.employed`, `euribor3m`), then on `prev_success` and `month`. The
+variable importance list confirms macro features dominate.
+
+## D4. Model 3 — Random Forest
+
+```{r random-forest}
+set.seed(42)
+
+# Train an RF with class weighting to compensate for the 89/11 imbalance
+rf_model <- randomForest(
+  y ~ .,
+  data       = train_data,
+  ntree      = 200,
+  mtry       = floor(sqrt(ncol(train_data) - 1)),
+  importance = TRUE,
+  classwt    = c("no" = 1, "yes" = 5)
+)
+
+print(rf_model)
+```
+
+```{r rf-importance, fig.height=6}
+varImpPlot(rf_model, main = "Random Forest — Variable Importance",
+           n.var = 15, pch = 19, col = "steelblue")
+```
+
+```{r rf-predict}
+rf_pred <- predict(rf_model, newdata = test_data)
+```
+
+## D5- Tuning the Random Forest with `caret`
+
+```{r rf-tuning}
+# 5-fold cross-validation on a small grid
+# caret::twoClassSummary uses the FIRST factor level as the positive
+# class for ROC. Re-level the target so "yes" is first during training.
+train_caret <- train_data
+train_caret$y <- factor(train_caret$y, levels = c("yes", "no"))
+
+ctrl <- trainControl(method = "cv", number = 5,
+                     classProbs       = TRUE,
+                     summaryFunction  = twoClassSummary,
+                     sampling         = "down")  # down-sample inside each fold
+
+set.seed(42)
+rf_tuned <- train(
+  y ~ .,
+  data      = train_caret,
+  method    = "rf",
+  metric    = "ROC",
+  ntree     = 200,
+  tuneGrid  = expand.grid(mtry = c(3, 5, 7)),
+  trControl = ctrl
+)
+
+print(rf_tuned)
+plot(rf_tuned)
+```
+
+```{r rf-tuned-predict}
+rf_tuned_pred <- predict(rf_tuned, newdata = test_data)
+rf_tuned_pred <- factor(rf_tuned_pred, levels = c("no", "yes"))
+```
+
+# E. EVALUATION & INTERPRETATION
+
+## E1. Helper: Compact Metrics Table
+
+```{r metrics-helper}
+get_metrics <- function(pred, actual, model_name) {
+  cm <- confusionMatrix(pred, actual, positive = "yes")
+  data.frame(
+    Model     = model_name,
+    Accuracy  = round(cm$overall["Accuracy"],  4),
+    Precision = round(cm$byClass["Precision"], 4),
+    Recall    = round(cm$byClass["Recall"],    4),
+    F1        = round(cm$byClass["F1"],        4),
+    row.names = NULL
+  )
+}
+```
+
+## E2. Confusion Matrices
+
+```{r confusion-matrices}
+cat("====== Logistic Regression ======\n")
+print(confusionMatrix(log_pred,      test_data$y, positive = "yes"))
+
+cat("\n====== Decision Tree ======\n")
+print(confusionMatrix(dt_pred,       test_data$y, positive = "yes"))
+
+cat("\n====== Random Forest ======\n")
+print(confusionMatrix(rf_pred,       test_data$y, positive = "yes"))
+
+cat("\n====== Random Forest (tuned, down-sampled) ======\n")
+print(confusionMatrix(rf_tuned_pred, test_data$y, positive = "yes"))
+```
+
+## E3. Side-by-side Metric Comparison
+
+```{r metric-comparison}
+results <- rbind(
+  get_metrics(log_pred,      test_data$y, "Logistic Regression"),
+  get_metrics(dt_pred,       test_data$y, "Decision Tree"),
+  get_metrics(rf_pred,       test_data$y, "Random Forest"),
+  get_metrics(rf_tuned_pred, test_data$y, "Random Forest (tuned)")
+)
+print(results)
+```
+
+```{r metric-plot, fig.height=4}
+results %>%
+  pivot_longer(cols = c(Accuracy, Precision, Recall, F1),
+               names_to = "Metric", values_to = "Value") %>%
+  ggplot(aes(x = Model, y = Value, fill = Metric)) +
+  geom_col(position = "dodge") +
+  geom_text(aes(label = sprintf("%.3f", Value)),
+            position = position_dodge(width = 0.9), vjust = -0.3, size = 3) +
+  ylim(0, 1) +
+  labs(title = "Model Comparison — Test Set", x = NULL, y = "Score") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 15, hjust = 1))
+```
+
+## E4. ROC Curves
+
+```{r roc-curves, fig.height=5}
+# Probability predictions for each model
+log_probs_yes <- log_probs
+dt_probs_yes  <- predict(dt_model,  newdata = test_data, type = "prob")[, "yes"]
+rf_probs_yes  <- predict(rf_model,  newdata = test_data, type = "prob")[, "yes"]
+rft_probs_yes <- predict(rf_tuned,  newdata = test_data, type = "prob")[, "yes"]
+
+roc_log <- roc(test_data$y, log_probs_yes, levels = c("no", "yes"), quiet = TRUE)
+roc_dt  <- roc(test_data$y, dt_probs_yes,  levels = c("no", "yes"), quiet = TRUE)
+roc_rf  <- roc(test_data$y, rf_probs_yes,  levels = c("no", "yes"), quiet = TRUE)
+roc_rft <- roc(test_data$y, rft_probs_yes, levels = c("no", "yes"), quiet = TRUE)
+
+plot(roc_log, col = "steelblue", lwd = 2, main = "ROC Curves — Test Set")
+plot(roc_dt,  col = "tomato",    lwd = 2, add = TRUE)
+plot(roc_rf,  col = "purple", lwd = 2, add = TRUE)
+plot(roc_rft, col = "black",    lwd = 2, add = TRUE)
+legend("bottomright",
+       legend = c(
+         sprintf("Logistic Reg.   (AUC = %.3f)", auc(roc_log)),
+         sprintf("Decision Tree   (AUC = %.3f)", auc(roc_dt)),
+         sprintf("Random Forest   (AUC = %.3f)", auc(roc_rf)),
+         sprintf("RF Tuned (CV)   (AUC = %.3f)", auc(roc_rft))
+       ),
+       col = c("steelblue", "tomato", "purple", "black"),
+       lwd = 2, cex = 0.8)
+```
+
